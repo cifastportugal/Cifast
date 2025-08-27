@@ -1,0 +1,331 @@
+import React, { useState, useEffect, useCallback } from 'react';
+import { initializeApp } from 'firebase/app';
+import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from 'firebase/auth';
+import { getFirestore, doc, onSnapshot, setDoc, collection, query, where, getDocs, orderBy } from 'firebase/firestore';
+
+// Função para gerar um UUID (para usuários anônimos)
+const generateUUID = () => {
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function(c) {
+    const r = Math.random() * 16 | 0, v = c === 'x' ? r : (r & 0x3 | 0x8);
+    return v.toString(16);
+  });
+};
+
+const App = () => {
+  const [db, setDb] = useState(null);
+  const [auth, setAuth] = useState(null);
+  const [userId, setUserId] = useState(null);
+  const [view, setView] = useState('dashboard');
+  const [data, setData] = useState({
+    reports: [],
+    inspections: [],
+    medical: [],
+    training: []
+  });
+  const [isLoading, setIsLoading] = useState(true);
+  const [isAuthReady, setIsAuthReady] = useState(false);
+  const [error, setError] = useState(null);
+
+  // UseEffect para inicializar o Firebase e autenticar o usuário
+  useEffect(() => {
+    try {
+      // Usar variáveis globais fornecidas pelo ambiente
+      const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+      const firebaseConfig = JSON.parse(typeof __firebase_config !== 'undefined' ? __firebase_config : '{}');
+      const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+      
+      const app = initializeApp(firebaseConfig);
+      const firestoreDb = getFirestore(app);
+      const firebaseAuth = getAuth(app);
+      
+      setDb(firestoreDb);
+      setAuth(firebaseAuth);
+
+      const unsubscribe = onAuthStateChanged(firebaseAuth, async (user) => {
+        if (user) {
+          console.log("User is signed in:", user.uid);
+          setUserId(user.uid);
+          setIsAuthReady(true);
+        } else {
+          console.log("User is not signed in, signing in anonymously...");
+          try {
+            if (initialAuthToken) {
+              await signInWithCustomToken(firebaseAuth, initialAuthToken);
+            } else {
+              await signInAnonymously(firebaseAuth);
+            }
+          } catch (authError) {
+            console.error("Authentication failed:", authError);
+            setError("Erro de autenticação: " + authError.message);
+          }
+        }
+      });
+      return () => unsubscribe();
+    } catch (e) {
+      console.error("Failed to initialize Firebase:", e);
+      setError("Erro ao inicializar a aplicação: " + e.message);
+      setIsLoading(false);
+    }
+  }, []);
+
+  // Função para carregar os dados do Firestore
+  const fetchData = useCallback(async () => {
+    if (!db || !userId) {
+      console.log('Database or userId not available. Skipping data fetch.');
+      return;
+    }
+    
+    setIsLoading(true);
+    const privateCollectionPath = `/artifacts/${typeof __app_id !== 'undefined' ? __app_id : 'default-app-id'}/users/${userId}`;
+    const collectionsToFetch = ['reports', 'inspections', 'medical', 'training'];
+    
+    try {
+      // Usar onSnapshot para escutar as mudanças em tempo real
+      const unsubscribes = collectionsToFetch.map(collectionName => {
+        const q = collection(db, `${privateCollectionPath}/${collectionName}`);
+        return onSnapshot(q, (querySnapshot) => {
+          const fetchedItems = [];
+          querySnapshot.forEach((doc) => {
+            fetchedItems.push({ id: doc.id, ...doc.data() });
+          });
+          setData(prevData => ({ ...prevData, [collectionName]: fetchedItems }));
+          setIsLoading(false);
+        }, (error) => {
+          console.error(`Erro ao buscar ${collectionName}:`, error);
+          setError(`Erro ao carregar os dados de ${collectionName}: ${error.message}`);
+          setIsLoading(false);
+        });
+      });
+      // Cleanup function to unsubscribe from listeners when the component unmounts
+      return () => unsubscribes.forEach(unsub => unsub());
+
+    } catch (e) {
+      console.error("Failed to fetch data from Firestore:", e);
+      setError("Erro ao carregar dados: " + e.message);
+      setIsLoading(false);
+    }
+  }, [db, userId]);
+
+  useEffect(() => {
+    if (isAuthReady) {
+      fetchData();
+    }
+  }, [isAuthReady, fetchData]);
+
+  // Função para adicionar dados de exemplo (opcional, para testes)
+  const addSampleData = async () => {
+    if (!db || !userId) return;
+    const privateCollectionPath = `/artifacts/${typeof __app_id !== 'undefined' ? __app_id : 'default-app-id'}/users/${userId}`;
+    
+    try {
+      // Dados de exemplo para relatórios
+      await setDoc(doc(db, `${privateCollectionPath}/reports/report1`), {
+        title: 'Relatório de Inspeção Anual',
+        date: '2024-08-27',
+        status: 'Concluído',
+        fileUrl: 'https://example.com/report1.pdf'
+      });
+      await setDoc(doc(db, `${privateCollectionPath}/reports/report2`), {
+        title: 'Análise de Riscos Químicos',
+        date: '2024-07-15',
+        status: 'Pendente',
+        fileUrl: null
+      });
+
+      // Dados de exemplo para inspeções
+      await setDoc(doc(db, `${privateCollectionPath}/inspections/inspection1`), {
+        date: '2025-01-10',
+        type: 'Inspeção de Equipamentos',
+        status: 'Agendada'
+      });
+      
+      // Dados de exemplo para medicina do trabalho
+      await setDoc(doc(db, `${privateCollectionPath}/medical/medical1`), {
+        date: '2024-11-20',
+        type: 'Consulta de Rotina',
+        status: 'Agendada'
+      });
+
+      // Dados de exemplo para formações
+      await setDoc(doc(db, `${privateCollectionPath}/training/training1`), {
+        title: 'Formação em Primeiros Socorros',
+        date: '2024-10-05',
+        status: 'Inscrição Aberta',
+        duration: '8 horas'
+      });
+
+      console.log("Dados de exemplo adicionados com sucesso.");
+    } catch (e) {
+      console.error("Erro ao adicionar dados de exemplo: ", e);
+      setError("Erro ao adicionar dados de exemplo: " + e.message);
+    }
+  };
+
+  // Componente de cartão para exibir informações
+  const Card = ({ title, children }) => (
+    <div className="bg-white p-6 rounded-xl shadow-lg border border-gray-200">
+      <h3 className="text-xl font-semibold mb-4 text-blue-800">{title}</h3>
+      {children}
+    </div>
+  );
+
+  // Componente de lista
+  const List = ({ items }) => (
+    <ul className="space-y-4">
+      {items.length > 0 ? (
+        items.map((item, index) => (
+          <li key={index} className="flex items-center space-x-3 text-gray-700">
+            <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5 text-blue-500 flex-shrink-0" viewBox="0 0 20 20" fill="currentColor">
+              <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clipRule="evenodd" />
+            </svg>
+            <span>{item.title || item.type || item.date}</span>
+            {item.date && <span className="text-sm font-medium text-gray-500">{item.date}</span>}
+            {item.status && <span className={`text-xs font-semibold px-2 py-1 rounded-full ${item.status === 'Concluído' ? 'bg-green-100 text-green-800' : item.status === 'Pendente' ? 'bg-yellow-100 text-yellow-800' : 'bg-blue-100 text-blue-800'}`}>{item.status}</span>}
+          </li>
+        ))
+      ) : (
+        <p className="text-gray-500 italic">Nenhum item encontrado.</p>
+      )}
+    </ul>
+  );
+
+  const Dashboard = () => (
+    <div className="space-y-8">
+      <h2 className="text-3xl font-bold text-gray-800">Bem-vindo(a) ao seu Painel de Cliente</h2>
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+        <Card title="Relatórios Recentes">
+          <List items={data.reports.slice(0, 2)} />
+        </Card>
+        <Card title="Próximas Inspeções">
+          <List items={data.inspections.slice(0, 2)} />
+        </Card>
+        <Card title="Próxima Medicina do Trabalho">
+          <List items={data.medical.slice(0, 2)} />
+        </Card>
+      </div>
+      <div className="text-center mt-8">
+        <p className="text-gray-600">Para ver todos os detalhes, use o menu ao lado.</p>
+      </div>
+    </div>
+  );
+
+  const ReportsView = () => (
+    <div className="space-y-4">
+      <h2 className="text-3xl font-bold text-gray-800">Meus Relatórios</h2>
+      <Card title="Lista Completa de Relatórios">
+        <List items={data.reports} />
+      </Card>
+    </div>
+  );
+
+  const InspectionsView = () => (
+    <div className="space-y-4">
+      <h2 className="text-3xl font-bold text-gray-800">Minhas Inspeções</h2>
+      <Card title="Datas de Inspeção">
+        <List items={data.inspections} />
+      </Card>
+    </div>
+  );
+
+  const MedicalView = () => (
+    <div className="space-y-4">
+      <h2 className="text-3xl font-bold text-gray-800">Medicina do Trabalho</h2>
+      <Card title="Agendamentos de Medicina do Trabalho">
+        <List items={data.medical} />
+      </Card>
+    </div>
+  );
+  
+  const TrainingView = () => (
+    <div className="space-y-4">
+      <h2 className="text-3xl font-bold text-gray-800">Formações Disponíveis</h2>
+      <Card title="Formações do CIFAST">
+        <List items={data.training} />
+      </Card>
+    </div>
+  );
+  
+  if (error) {
+    return <div className="p-8 text-center text-red-500 font-medium">{error}</div>;
+  }
+
+  if (isLoading) {
+    return <div className="p-8 text-center text-gray-600">A carregar os dados...</div>;
+  }
+  
+  const renderContent = () => {
+    switch (view) {
+      case 'dashboard':
+        return <Dashboard />;
+      case 'reports':
+        return <ReportsView />;
+      case 'inspections':
+        return <InspectionsView />;
+      case 'medical':
+        return <MedicalView />;
+      case 'training':
+        return <TrainingView />;
+      default:
+        return <Dashboard />;
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-gray-100 font-sans text-gray-900 flex flex-col lg:flex-row">
+      {/* Sidebar de Navegação */}
+      <aside className="lg:w-64 bg-white shadow-lg p-6 lg:p-8 flex-shrink-0 lg:flex-none">
+        <div className="text-2xl font-bold text-blue-900 mb-6 border-b border-gray-200 pb-4">CIFAST App</div>
+        <nav className="space-y-2">
+          <button 
+            onClick={() => setView('dashboard')}
+            className={`w-full text-left py-3 px-4 rounded-xl font-medium transition-all duration-200 ${view === 'dashboard' ? 'bg-blue-600 text-white shadow-md' : 'text-gray-700 hover:bg-gray-200 hover:text-gray-900'}`}
+          >
+            Painel Principal
+          </button>
+          <button 
+            onClick={() => setView('reports')}
+            className={`w-full text-left py-3 px-4 rounded-xl font-medium transition-all duration-200 ${view === 'reports' ? 'bg-blue-600 text-white shadow-md' : 'text-gray-700 hover:bg-gray-200 hover:text-gray-900'}`}
+          >
+            Relatórios
+          </button>
+          <button 
+            onClick={() => setView('inspections')}
+            className={`w-full text-left py-3 px-4 rounded-xl font-medium transition-all duration-200 ${view === 'inspections' ? 'bg-blue-600 text-white shadow-md' : 'text-gray-700 hover:bg-gray-200 hover:text-gray-900'}`}
+          >
+            Inspeções
+          </button>
+          <button 
+            onClick={() => setView('medical')}
+            className={`w-full text-left py-3 px-4 rounded-xl font-medium transition-all duration-200 ${view === 'medical' ? 'bg-blue-600 text-white shadow-md' : 'text-gray-700 hover:bg-gray-200 hover:text-gray-900'}`}
+          >
+            Medicina do Trabalho
+          </button>
+          <button 
+            onClick={() => setView('training')}
+            className={`w-full text-left py-3 px-4 rounded-xl font-medium transition-all duration-200 ${view === 'training' ? 'bg-blue-600 text-white shadow-md' : 'text-gray-700 hover:bg-gray-200 hover:text-gray-900'}`}
+          >
+            Formações
+          </button>
+        </nav>
+        {/* Adicionar dados de teste para demonstração */}
+        <div className="mt-8 pt-4 border-t border-gray-200">
+          <p className="text-sm text-gray-500 mb-2">Seu ID de Cliente:</p>
+          <span className="break-all font-mono text-xs text-gray-700">{userId || 'A carregar...'}</span>
+          <button
+            onClick={addSampleData}
+            className="mt-4 w-full bg-green-500 text-white py-2 px-4 rounded-lg shadow-md hover:bg-green-600 transition-colors duration-200 text-sm"
+          >
+            Adicionar Dados de Exemplo
+          </button>
+        </div>
+      </aside>
+
+      {/* Conteúdo Principal */}
+      <main className="flex-1 p-6 lg:p-10">
+        {renderContent()}
+      </main>
+    </div>
+  );
+};
+
+export default App;
